@@ -26,6 +26,22 @@ export default function ChatWidget({ data, onTransaction }) {
 
   useEffect(() => { endRef.current?.scrollIntoView({ behavior:"smooth" }); }, [msgs]);
 
+  // Confirm pending voice transaction
+  const confirmTransaction = () => {
+    if (!pendingTxn) return;
+    const confirmedAt = new Date();
+    const txn = {
+      ...pendingTxn,
+      txn_id: `VOICE_${confirmedAt.getTime()}`,
+      date: confirmedAt.toISOString(),
+      merchant_id: data?.merchant?.merchant_id || "PTM_MRC_CUSTOM",
+      payment_method: "Voice Entry",
+    };
+    if (onTransaction) onTransaction(txn);
+    setMsgs(p => [...p, { role:"bot", text:`✅ Transaction recorded!\n\n💳 ${txn.direction === "outgoing" ? "Outgoing" : "Incoming"}: ₹${txn.amount.toLocaleString("en-IN")}\n📂 Category: ${txn.category}\n📝 ${txn.description}\n\nThis has been added to your transaction history.`, sources:[], powered_by:"system" }]);
+    setPendingTxn(null);
+  };
+
   // Send text message
   const send = async (text) => {
     const q = text || input.trim();
@@ -67,21 +83,6 @@ export default function ChatWidget({ data, onTransaction }) {
       setMsgs(p => [...p, { role:"bot", text:"Connection error. Please try again.", sources:[] }]);
     }
     setLoading(false);
-  };
-
-  // Confirm pending voice transaction
-  const confirmTransaction = () => {
-    if (!pendingTxn) return;
-    const txn = {
-      ...pendingTxn,
-      txn_id: `VOICE_${Date.now()}`,
-      date: new Date().toISOString(),
-      merchant_id: data?.merchant?.merchant_id || "PTM_MRC_CUSTOM",
-      payment_method: "Voice Entry",
-    };
-    if (onTransaction) onTransaction(txn);
-    setMsgs(p => [...p, { role:"bot", text:`✅ Transaction recorded!\n\n💳 ${txn.direction === "outgoing" ? "Outgoing" : "Incoming"}: ₹${txn.amount.toLocaleString("en-IN")}\n📂 Category: ${txn.category}\n📝 ${txn.description}\n\nThis has been added to your transaction history.`, sources:[], powered_by:"system" }]);
-    setPendingTxn(null);
   };
 
   // Voice recording with improved handling

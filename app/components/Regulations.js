@@ -26,29 +26,32 @@ export default function Regulations() {
   const [expanded, setExpanded] = useState(null);
 
   useEffect(() => {
-    fetchRegulations();
-  }, [filter, severityFilter]);
+    const controller = new AbortController();
 
-  const fetchRegulations = async () => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams();
-      if (filter !== "all") params.set("category", filter);
-      if (severityFilter !== "all") params.set("severity", severityFilter);
+    async function fetchRegulations() {
+      try {
+        const params = new URLSearchParams();
+        if (filter !== "all") params.set("category", filter);
+        if (severityFilter !== "all") params.set("severity", severityFilter);
 
-      const res = await fetch(`/api/regulations?${params.toString()}`);
-      const data = await res.json();
-      if (data.success) {
-        setUpdates(data.data.updates);
-        setCategories(data.data.categories);
-        setLastChecked(data.data.last_checked);
-        setNextCheck(data.data.next_check);
+        const res = await fetch(`/api/regulations?${params.toString()}`, { signal: controller.signal });
+        const data = await res.json();
+        if (!controller.signal.aborted && data.success) {
+          setUpdates(data.data.updates);
+          setCategories(data.data.categories);
+          setLastChecked(data.data.last_checked);
+          setNextCheck(data.data.next_check);
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) console.error("Failed to fetch regulations:", err);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
       }
-    } catch (err) {
-      console.error("Failed to fetch regulations:", err);
     }
-    setLoading(false);
-  };
+
+    fetchRegulations();
+    return () => controller.abort();
+  }, [filter, severityFilter]);
 
   const formatDate = (dateStr) => {
     const d = new Date(dateStr);
@@ -105,7 +108,11 @@ export default function Regulations() {
       <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap", alignItems: "center" }}>
         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", marginRight: 4 }}>Category:</span>
         {["all", ...categories].map(cat => (
-          <button key={cat} onClick={() => setFilter(cat)}
+          <button key={cat} onClick={() => {
+            if (filter === cat) return;
+            setLoading(true);
+            setFilter(cat);
+          }}
             style={{
               padding: "5px 12px", borderRadius: 20, fontSize: 11, fontWeight: 600,
               border: `1px solid ${filter === cat ? "var(--paytm-blue)" : "var(--border)"}`,
@@ -119,7 +126,11 @@ export default function Regulations() {
 
         <span style={{ fontSize: 12, fontWeight: 600, color: "var(--text-muted)", marginLeft: 12, marginRight: 4 }}>Priority:</span>
         {["all", "high", "medium", "low"].map(sev => (
-          <button key={sev} onClick={() => setSeverityFilter(sev)}
+          <button key={sev} onClick={() => {
+            if (severityFilter === sev) return;
+            setLoading(true);
+            setSeverityFilter(sev);
+          }}
             style={{
               padding: "5px 12px", borderRadius: 20, fontSize: 11, fontWeight: 600,
               border: `1px solid ${severityFilter === sev ? (sev === "all" ? "var(--paytm-blue)" : severityColors[sev]?.border) : "var(--border)"}`,
