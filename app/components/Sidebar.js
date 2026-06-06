@@ -5,6 +5,7 @@ export default function Sidebar({ page, setPage, data }) {
     { id: "tax", icon: "🧾", label: "Tax Intelligence" },
     { id: "loan", icon: "📈", label: "Loan Readiness", badge: data?.loan_readiness?.score },
     { id: "schemes", icon: "🏛️", label: "Schemes", badge: data?.schemes?.length },
+    { id: "regulations", icon: "📋", label: "Reg. Updates" },
   ];
   return (
     <aside className="sidebar">

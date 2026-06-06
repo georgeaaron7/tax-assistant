@@ -5,6 +5,7 @@ import Dashboard from "./components/Dashboard";
 import TaxSummary from "./components/TaxSummary";
 import LoanReadiness from "./components/LoanReadiness";
 import Schemes from "./components/Schemes";
+import Regulations from "./components/Regulations";
 import ChatWidget from "./components/ChatWidget";
 import Onboarding from "./components/Onboarding";
 import ReportModal from "./components/ReportModal";
@@ -78,8 +79,10 @@ export default function Home() {
         </div>
         <div className="page-body">{pages[page]}</div>
       </main>
+    regulations: <Regulations />,
       <ChatWidget data={data} />
       {showReport && <ReportModal data={data} onClose={() => setShowReport(false)} />}
     </div>
   );
 }
+    regulations: { h: "Regulation Updates", sub: "Latest changes in financial regulations affecting your business" },
