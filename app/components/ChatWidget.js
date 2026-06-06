@@ -1,16 +1,18 @@
 "use client";
 import { useState, useRef, useEffect } from "react";
 
-export default function ChatWidget({ data }) {
+export default function ChatWidget({ data, onTransaction }) {
   const [open, setOpen] = useState(false);
   const [msgs, setMsgs] = useState([
-    { role:"bot", text:"👋 Namaste! I'm ArthSaathi, your AI financial co-pilot powered by Paytm AI. Ask me about GST, taxes, loan readiness, or government schemes — in English or Hindi!\n\n🎤 Tap the mic to speak in Hindi!", sources:[], powered_by:"system" }
+    { role:"bot", text:"👋 Namaste! I'm ArthSaathi, your AI financial co-pilot powered by Paytm AI. Ask me about GST, taxes, loan readiness, or government schemes — in English or Hindi!\n\n🎤 Tap the mic to speak in Hindi!\n💳 Say something like \"I paid 2000 rs for raw materials\" to record a transaction!", sources:[], powered_by:"system" }
   ]);
   const [input, setInput] = useState("");
   const [lang, setLang] = useState("en");
   const [loading, setLoading] = useState(false);
   const [recording, setRecording] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [txnMode, setTxnMode] = useState(false);
+  const [pendingTxn, setPendingTxn] = useState(null);
   const endRef = useRef(null);
   const mediaRecRef = useRef(null);
   const chunksRef = useRef([]);
@@ -31,6 +33,20 @@ export default function ChatWidget({ data }) {
     setMsgs(p => [...p, { role:"user", text:q }]);
     setInput("");
     setLoading(true);
+
+    // Check if user is confirming a pending transaction
+    if (pendingTxn && (q.toLowerCase().includes("yes") || q.toLowerCase().includes("haan") || q.toLowerCase().includes("confirm") || q === "✅ Confirm")) {
+      confirmTransaction();
+      setLoading(false);
+      return;
+    }
+    if (pendingTxn && (q.toLowerCase().includes("no") || q.toLowerCase().includes("nahi") || q.toLowerCase().includes("cancel") || q === "❌ Cancel")) {
+      setPendingTxn(null);
+      setMsgs(p => [...p, { role:"bot", text:"❌ Transaction cancelled.", sources:[] }]);
+      setLoading(false);
+      return;
+    }
+
     try {
       const res = await fetch("/api/chat", {
         method:"POST", headers:{"Content-Type":"application/json"},
@@ -39,16 +55,11 @@ export default function ChatWidget({ data }) {
       const d = await res.json();
       if (d.success) {
         setMsgs(p => [...p, { 
-          role:"bot", 
-          text: d.data.response, 
+          role:"bot", text: d.data.response,
           sources: d.data.sources || [],
-          powered_by: d.data.powered_by,
-          model: d.data.model,
+          powered_by: d.data.powered_by, model: d.data.model,
         }]);
-        // Auto-speak Hindi responses
-        if (lang === "hi" && d.data.response) {
-          speakText(d.data.response, "hi-IN");
-        }
+        if (lang === "hi" && d.data.response) speakText(d.data.response, "hi-IN");
       } else {
         setMsgs(p => [...p, { role:"bot", text:"Sorry, something went wrong. Please try again.", sources:[] }]);
       }
@@ -58,11 +69,38 @@ export default function ChatWidget({ data }) {
     setLoading(false);
   };
 
-  // Voice recording (Sarvam STT)
+  // Confirm pending voice transaction
+  const confirmTransaction = () => {
+    if (!pendingTxn) return;
+    const txn = {
+      ...pendingTxn,
+      txn_id: `VOICE_${Date.now()}`,
+      date: new Date().toISOString(),
+      merchant_id: data?.merchant?.merchant_id || "PTM_MRC_CUSTOM",
+      payment_method: "Voice Entry",
+    };
+    if (onTransaction) onTransaction(txn);
+    setMsgs(p => [...p, { role:"bot", text:`✅ Transaction recorded!\n\n💳 ${txn.direction === "outgoing" ? "Outgoing" : "Incoming"}: ₹${txn.amount.toLocaleString("en-IN")}\n📂 Category: ${txn.category}\n📝 ${txn.description}\n\nThis has been added to your transaction history.`, sources:[], powered_by:"system" }]);
+    setPendingTxn(null);
+  };
+
+  // Voice recording with improved handling
   const startRecording = async () => {
+    if (recording) return;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRec = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { sampleRate: 16000, channelCount: 1, echoCancellation: true, noiseSuppression: true } });
+
+      // Try wav first, fallback to webm
+      let mimeType = "audio/webm;codecs=opus";
+      if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+        mimeType = "audio/webm;codecs=opus";
+      } else if (MediaRecorder.isTypeSupported("audio/webm")) {
+        mimeType = "audio/webm";
+      } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
+        mimeType = "audio/mp4";
+      }
+
+      const mediaRec = new MediaRecorder(stream, { mimeType });
       mediaRecRef.current = mediaRec;
       chunksRef.current = [];
 
@@ -72,15 +110,20 @@ export default function ChatWidget({ data }) {
 
       mediaRec.onstop = async () => {
         stream.getTracks().forEach(t => t.stop());
-        const blob = new Blob(chunksRef.current, { type: "audio/webm" });
+        if (chunksRef.current.length === 0) return;
+        const blob = new Blob(chunksRef.current, { type: mimeType });
+        if (blob.size < 100) {
+          setMsgs(p => [...p, { role:"bot", text:"🎤 Recording was too short. Please hold the mic button longer and speak clearly.", sources:[] }]);
+          return;
+        }
         await transcribeAudio(blob);
       };
 
-      mediaRec.start();
+      mediaRec.start(250); // Collect data every 250ms for better chunks
       setRecording(true);
     } catch (err) {
       console.error("Mic access error:", err);
-      setMsgs(p => [...p, { role:"bot", text:"🎤 Microphone access denied. Please allow microphone permissions to use voice input.", sources:[] }]);
+      setMsgs(p => [...p, { role:"bot", text:"🎤 Microphone access denied. Please allow microphone permissions in your browser settings.", sources:[] }]);
     }
   };
 
@@ -106,35 +149,72 @@ export default function ChatWidget({ data }) {
 
       if (d.success && d.data.transcript) {
         const transcript = d.data.transcript;
-        setLang("hi"); // Auto-switch to Hindi for voice
-        // Send transcribed text as a message
+        setLang("hi");
         setMsgs(p => [...p, { role:"user", text: `🎤 ${transcript}` }]);
-        
-        // Now get AI response
-        const chatRes = await fetch("/api/chat", {
-          method:"POST", headers:{"Content-Type":"application/json"},
-          body: JSON.stringify({ message: transcript, language: "hi" }),
-        });
-        const chatData = await chatRes.json();
-        if (chatData.success) {
-          setMsgs(p => [...p, { 
-            role:"bot", 
-            text: chatData.data.response,
-            sources: chatData.data.sources || [],
-            powered_by: chatData.data.powered_by,
-            model: chatData.data.model,
-          }]);
-          // Speak the response
-          speakText(chatData.data.response, "hi-IN");
+
+        // If transaction mode, parse as transaction
+        if (txnMode) {
+          await parseVoiceTransaction(transcript);
+        } else {
+          // Check if it sounds like a transaction naturally
+          const txnKeywords = ["paid","spent","received","bought","sold","kharida","diya","mila","becha","kharcha","payment","salary","rent","bill"];
+          const lowerTx = transcript.toLowerCase();
+          const isTxn = txnKeywords.some(kw => lowerTx.includes(kw)) && /\d/.test(transcript);
+
+          if (isTxn) {
+            await parseVoiceTransaction(transcript);
+          } else {
+            // Normal chat
+            const chatRes = await fetch("/api/chat", {
+              method:"POST", headers:{"Content-Type":"application/json"},
+              body: JSON.stringify({ message: transcript, language: "hi" }),
+            });
+            const chatData = await chatRes.json();
+            if (chatData.success) {
+              setMsgs(p => [...p, {
+                role:"bot", text: chatData.data.response,
+                sources: chatData.data.sources || [],
+                powered_by: chatData.data.powered_by, model: chatData.data.model,
+              }]);
+              speakText(chatData.data.response, "hi-IN");
+            }
+          }
         }
       } else {
         setMsgs(p => [...p, { role:"bot", text:"Could not transcribe audio. Please try again or type your question.", sources:[] }]);
       }
     } catch (err) {
+      console.error("Transcription error:", err);
       setMsgs(p => p.filter(m => !m.temp));
       setMsgs(p => [...p, { role:"bot", text:"Voice transcription failed. Please try again.", sources:[] }]);
     }
     setLoading(false);
+  };
+
+  // Parse voice as a transaction
+  const parseVoiceTransaction = async (transcript) => {
+    try {
+      const res = await fetch("/api/voice-transaction", {
+        method:"POST", headers:{"Content-Type":"application/json"},
+        body: JSON.stringify({ transcript, language: lang }),
+      });
+      const d = await res.json();
+
+      if (d.success && d.data.amount > 0) {
+        const txn = d.data;
+        setPendingTxn(txn);
+        const dirLabel = txn.direction === "outgoing" ? "📤 Outgoing (Expense)" : "📥 Incoming (Revenue)";
+        setMsgs(p => [...p, {
+          role:"bot",
+          text:`💳 I detected a transaction:\n\n${dirLabel}\n💰 Amount: ₹${txn.amount.toLocaleString("en-IN")}\n📂 Category: ${txn.category}\n📝 ${txn.description}\n\nShall I record this? Reply "Yes" or "No"`,
+          sources:[], powered_by:"system", isConfirm: true,
+        }]);
+      } else {
+        setMsgs(p => [...p, { role:"bot", text:"I couldn't detect a valid transaction. Try saying something like:\n• \"I paid 2000 rupees for raw materials\"\n• \"Received 5000 from customer sale\"\n• \"Rent 8000 diya\"", sources:[] }]);
+      }
+    } catch {
+      setMsgs(p => [...p, { role:"bot", text:"Failed to parse transaction. Please try again.", sources:[] }]);
+    }
   };
 
   // Text-to-Speech (Sarvam TTS)
@@ -149,33 +229,21 @@ export default function ChatWidget({ data }) {
       if (d.success && d.data.audio_base64) {
         const audioBytes = atob(d.data.audio_base64);
         const audioArray = new Uint8Array(audioBytes.length);
-        for (let i = 0; i < audioBytes.length; i++) {
-          audioArray[i] = audioBytes.charCodeAt(i);
-        }
+        for (let i = 0; i < audioBytes.length; i++) audioArray[i] = audioBytes.charCodeAt(i);
         const audioBlob = new Blob([audioArray], { type: "audio/wav" });
         const audioUrl = URL.createObjectURL(audioBlob);
-        
-        if (audioRef.current) {
-          audioRef.current.pause();
-        }
+        if (audioRef.current) audioRef.current.pause();
         const audio = new Audio(audioUrl);
         audioRef.current = audio;
         audio.onended = () => setSpeaking(false);
         audio.onerror = () => setSpeaking(false);
         await audio.play();
-      } else {
-        setSpeaking(false);
-      }
-    } catch {
-      setSpeaking(false);
-    }
+      } else { setSpeaking(false); }
+    } catch { setSpeaking(false); }
   };
 
   const stopSpeaking = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current = null;
-    }
+    if (audioRef.current) { audioRef.current.pause(); audioRef.current = null; }
     setSpeaking(false);
   };
 
@@ -201,15 +269,33 @@ export default function ChatWidget({ data }) {
               </div>
             </div>
             <div style={{display:"flex",gap:6,alignItems:"center"}}>
+              {/* Transaction mode toggle */}
+              <button onClick={() => setTxnMode(t => !t)}
+                title={txnMode ? "Transaction mode ON" : "Transaction mode OFF"}
+                style={{
+                  padding:"3px 10px",borderRadius:16,fontSize:11,fontWeight:600,cursor:"pointer",
+                  background:txnMode?"rgba(16,185,129,0.15)":"rgba(255,255,255,0.12)",
+                  border:`1px solid ${txnMode?"#10b981":"rgba(255,255,255,0.2)"}`,
+                  color:txnMode?"#10b981":"#fff",transition:"all 0.2s ease",
+                }}>
+                {txnMode ? "💳 TXN" : "💬 Chat"}
+              </button>
               <button className="lang-toggle" onClick={() => setLang(l => l==="en"?"hi":"en")}
-                style={{background:lang==="hi"?"rgba(0,186,242,0.15)":"var(--bg-surface)",
-                  borderColor:lang==="hi"?"var(--primary)":"var(--border)",
-                  color:lang==="hi"?"var(--primary)":"var(--text-secondary)"}}>
+                style={{background:lang==="hi"?"rgba(0,186,242,0.15)":"rgba(255,255,255,0.12)",
+                  borderColor:lang==="hi"?"var(--primary)":"rgba(255,255,255,0.2)",
+                  color:lang==="hi"?"#00BAF2":"#fff"}}>
                 {lang==="en"?"हिंदी":"ENG"}
               </button>
-              <button onClick={() => { stopSpeaking(); setOpen(false); }} style={{background:"none",border:"none",color:"var(--text-muted)",fontSize:18,cursor:"pointer"}}>✕</button>
+              <button onClick={() => { stopSpeaking(); setOpen(false); }} style={{background:"none",border:"none",color:"rgba(255,255,255,0.7)",fontSize:18,cursor:"pointer"}}>✕</button>
             </div>
           </div>
+
+          {/* Transaction Mode Banner */}
+          {txnMode && (
+            <div style={{padding:"8px 16px",background:"linear-gradient(135deg,rgba(16,185,129,0.1),rgba(0,186,242,0.1))",borderBottom:"1px solid var(--border)",textAlign:"center",fontSize:11,fontWeight:600,color:"#10b981",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+              💳 Transaction Mode — Speak or type a transaction to record it
+            </div>
+          )}
 
           {/* Messages */}
           <div className="chat-messages">
@@ -218,20 +304,22 @@ export default function ChatWidget({ data }) {
                 <div style={{whiteSpace:"pre-wrap"}}>{m.text}</div>
                 {m.role === "bot" && m.powered_by === "paytm_ai" && (
                   <div style={{marginTop:8,display:"flex",gap:6,flexWrap:"wrap",alignItems:"center"}}>
-                    <span style={{fontSize:9,padding:"2px 6px",borderRadius:8,background:"rgba(0,186,242,0.15)",color:"#00BAF2",fontWeight:600}}>
-                      ⚡ Paytm AI
-                    </span>
-                    {m.model && (
-                      <span style={{fontSize:9,padding:"2px 6px",borderRadius:8,background:"rgba(139,92,246,0.15)",color:"#8b5cf6",fontWeight:600}}>
-                        {m.model.split("/").pop()}
-                      </span>
-                    )}
+                    <span style={{fontSize:9,padding:"2px 6px",borderRadius:8,background:"rgba(0,186,242,0.15)",color:"#00BAF2",fontWeight:600}}>⚡ Paytm AI</span>
+                    {m.model && <span style={{fontSize:9,padding:"2px 6px",borderRadius:8,background:"rgba(139,92,246,0.15)",color:"#8b5cf6",fontWeight:600}}>{m.model.split("/").pop()}</span>}
                   </div>
                 )}
-                {m.role === "bot" && !m.temp && m.powered_by !== "system" && (
+                {/* Confirm/Cancel buttons for transactions */}
+                {m.isConfirm && pendingTxn && (
+                  <div style={{display:"flex",gap:6,marginTop:10}}>
+                    <button onClick={() => { send("✅ Confirm"); }}
+                      style={{padding:"6px 16px",borderRadius:8,fontSize:12,fontWeight:600,background:"#10b981",color:"#fff",border:"none",cursor:"pointer"}}>✅ Confirm</button>
+                    <button onClick={() => { send("❌ Cancel"); }}
+                      style={{padding:"6px 16px",borderRadius:8,fontSize:12,fontWeight:600,background:"#ef4444",color:"#fff",border:"none",cursor:"pointer"}}>❌ Cancel</button>
+                  </div>
+                )}
+                {m.role === "bot" && !m.temp && m.powered_by !== "system" && !m.isConfirm && (
                   <button onClick={() => speakText(m.text, lang==="hi"?"hi-IN":"en-IN")}
-                    style={{marginTop:6,background:"none",border:"1px solid var(--border)",borderRadius:16,padding:"3px 10px",
-                      fontSize:10,color:"var(--text-muted)",cursor:"pointer",display:"flex",alignItems:"center",gap:4}}>
+                    style={{marginTop:6,background:"none",border:"1px solid var(--border)",borderRadius:16,padding:"3px 10px",fontSize:10,color:"var(--text-muted)",cursor:"pointer",display:"flex",alignItems:"center",gap:4}}>
                     🔊 {lang==="hi"?"सुनें":"Listen"}
                   </button>
                 )}
@@ -257,64 +345,48 @@ export default function ChatWidget({ data }) {
 
           {/* Input area */}
           <div className="chat-input-area">
-            {/* Voice button */}
             <button 
-              onMouseDown={startRecording} 
-              onMouseUp={stopRecording}
+              onMouseDown={startRecording} onMouseUp={stopRecording}
               onMouseLeave={() => recording && stopRecording()}
-              onTouchStart={startRecording}
-              onTouchEnd={stopRecording}
+              onTouchStart={(e) => { e.preventDefault(); startRecording(); }}
+              onTouchEnd={(e) => { e.preventDefault(); stopRecording(); }}
               style={{
-                width:38, height:38, borderRadius:"50%", border:"none", cursor:"pointer",
-                background: recording ? "linear-gradient(135deg,#ef4444,#dc2626)" : "linear-gradient(135deg,#10b981,#059669)",
-                color:"#fff", fontSize:16, display:"flex", alignItems:"center", justifyContent:"center",
-                animation: recording ? "pulse 1s infinite" : "none",
-                boxShadow: recording ? "0 0 12px rgba(239,68,68,0.5)" : "none",
-                transition: "all 0.2s ease", flexShrink: 0,
+                width:38,height:38,borderRadius:"50%",border:"none",cursor:"pointer",
+                background:recording?"linear-gradient(135deg,#ef4444,#dc2626)":txnMode?"linear-gradient(135deg,#10b981,#059669)":"linear-gradient(135deg,#10b981,#059669)",
+                color:"#fff",fontSize:16,display:"flex",alignItems:"center",justifyContent:"center",
+                animation:recording?"pulse 1s infinite":"none",
+                boxShadow:recording?"0 0 12px rgba(239,68,68,0.5)":"none",
+                transition:"all 0.2s ease",flexShrink:0,
               }}>
-              {recording ? "⏹" : "🎤"}
+              {recording ? "⏹" : txnMode ? "💳" : "🎤"}
             </button>
-
             <input className="chat-input" value={input} onChange={e => setInput(e.target.value)}
               onKeyDown={e => e.key==="Enter" && send()}
-              placeholder={lang==="hi"?"अपना सवाल टाइप करें या 🎤 दबाएं...":"Type or hold 🎤 to speak..."} 
+              placeholder={txnMode ? (lang==="hi"?"लेन-देन बोलें जैसे: 2000 रुपये दिया सामान के लिए":"Say: I paid 2000 rs for raw materials") : (lang==="hi"?"अपना सवाल टाइप करें या 🎤 दबाएं...":"Type or hold 🎤 to speak...")}
               disabled={loading} />
-
             <button className="chat-send" onClick={() => send()} disabled={loading}>➤</button>
-
-            {/* Stop speaking button */}
             {speaking && (
               <button onClick={stopSpeaking}
-                style={{width:38,height:38,borderRadius:"50%",border:"none",cursor:"pointer",
-                  background:"var(--accent)",color:"#fff",fontSize:14,display:"flex",
-                  alignItems:"center",justifyContent:"center",flexShrink:0,
-                  animation:"pulse 1.5s infinite"}}>
+                style={{width:38,height:38,borderRadius:"50%",border:"none",cursor:"pointer",background:"var(--accent)",color:"#fff",fontSize:14,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0,animation:"pulse 1.5s infinite"}}>
                 🔇
               </button>
             )}
           </div>
 
-          {/* Sarvam voice indicator */}
+          {/* Voice indicator */}
           {(recording || speaking) && (
-            <div style={{padding:"6px 16px",background:recording?"rgba(239,68,68,0.1)":"rgba(16,185,129,0.1)",
-              borderTop:"1px solid var(--border)",textAlign:"center",fontSize:11,fontWeight:500,
-              color:recording?"#ef4444":"#10b981",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+            <div style={{padding:"6px 16px",background:recording?"rgba(239,68,68,0.1)":"rgba(16,185,129,0.1)",borderTop:"1px solid var(--border)",textAlign:"center",fontSize:11,fontWeight:500,color:recording?"#ef4444":"#10b981",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
               <span style={{animation:"pulse 1s infinite"}}>●</span>
-              {recording ? (lang==="hi"?"🎤 रिकॉर्डिंग... छोड़ें बंद करने के लिए":"🎤 Recording... release to stop") 
-                : "🔊 Speaking via Sarvam AI..."}
+              {recording ? (lang==="hi"?"🎤 रिकॉर्डिंग... छोड़ें बंद करने के लिए":"🎤 Recording... release to stop") : "🔊 Speaking via Sarvam AI..."}
             </div>
           )}
         </div>
       )}
 
       {/* Toggle button */}
-      <button className="chat-toggle" onClick={() => setOpen(o => !o)}
-        style={{position:"relative"}}>
+      <button className="chat-toggle" onClick={() => setOpen(o => !o)} style={{position:"relative"}}>
         {open ? "✕" : "💬"}
-        {!open && (
-          <span style={{position:"absolute",top:-2,right:-2,width:12,height:12,borderRadius:"50%",
-            background:"#10b981",border:"2px solid var(--bg)"}}></span>
-        )}
+        {!open && <span style={{position:"absolute",top:-2,right:-2,width:12,height:12,borderRadius:"50%",background:"#10b981",border:"2px solid var(--bg)"}}></span>}
       </button>
 
       <style jsx>{`

@@ -17,6 +17,7 @@ export default function Home() {
   const [onboarded, setOnboarded] = useState(false);
   const [showReport, setShowReport] = useState(false);
   const [merchantProfile, setMerchantProfile] = useState(null);
+  const [voiceTransactions, setVoiceTransactions] = useState([]);
 
   const handleOnboardComplete = (profile, csvRows) => {
     setMerchantProfile(profile);
@@ -39,6 +40,30 @@ export default function Home() {
       });
   };
 
+  // Handle voice transactions from ChatWidget
+  const handleVoiceTransaction = (txn) => {
+    const formattedTxn = {
+      txn_id: txn.txn_id,
+      merchant_id: txn.merchant_id,
+      date: txn.date,
+      amount: txn.amount,
+      direction: txn.direction === "outgoing" ? "debit" : "credit",
+      counterparty_name: txn.description || "Voice Entry",
+      category: txn.category,
+      payment_method: "Voice Entry",
+      source: "voice",
+    };
+    setVoiceTransactions(prev => [formattedTxn, ...prev]);
+
+    // Update recent_transactions in data
+    if (data) {
+      setData(prev => ({
+        ...prev,
+        recent_transactions: [formattedTxn, ...(prev.recent_transactions || [])],
+      }));
+    }
+  };
+
   if (!onboarded) return <Onboarding onComplete={handleOnboardComplete} />;
 
   if (loading) return (
@@ -50,10 +75,11 @@ export default function Home() {
   );
 
   const pages = {
-    dashboard: <Dashboard data={data} setPage={setPage} onReport={() => setShowReport(true)} />,
+    dashboard: <Dashboard data={data} setPage={setPage} onReport={() => setShowReport(true)} voiceTransactions={voiceTransactions} />,
     tax: <TaxSummary data={data} />,
     loan: <LoanReadiness data={data} onReport={() => setShowReport(true)} />,
     schemes: <Schemes data={data} />,
+    regulations: <Regulations />,
   };
 
   const titles = {
@@ -61,6 +87,7 @@ export default function Home() {
     tax: { h: "Tax Intelligence", sub: "GST threshold, liability & compliance insights" },
     loan: { h: "Loan Readiness", sub: "Your credit profile & improvement plan" },
     schemes: { h: "Government Schemes", sub: "Schemes matched to your business profile" },
+    regulations: { h: "Regulation Updates", sub: "Latest changes in financial regulations affecting your business" },
   };
 
   return (
@@ -79,10 +106,8 @@ export default function Home() {
         </div>
         <div className="page-body">{pages[page]}</div>
       </main>
-    regulations: <Regulations />,
-      <ChatWidget data={data} />
+      <ChatWidget data={data} onTransaction={handleVoiceTransaction} />
       {showReport && <ReportModal data={data} onClose={() => setShowReport(false)} />}
     </div>
   );
 }
-    regulations: { h: "Regulation Updates", sub: "Latest changes in financial regulations affecting your business" },
